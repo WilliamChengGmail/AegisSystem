@@ -465,6 +465,132 @@ body {
   filter: brightness(0.9);
 }
 
+/* 曲線圖進階呈現 - 功能模式切換列 (時段分析 vs Year-to-Year) */
+.advanced-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0 8px 10px;
+}
+.advanced-mode-switcher {
+  display: inline-flex;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  gap: 2px;
+}
+.advanced-mode-tab {
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s;
+  white-space: nowrap;
+}
+.advanced-mode-tab:hover {
+  color: #1e293b;
+}
+.advanced-mode-tab.active {
+  background: #ffffff;
+  color: #0284c7;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+.yoy-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  justify-content: flex-end;
+}
+.yoy-metric-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f8fafc;
+  padding: 3px 6px;
+  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+}
+.yoy-years-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+/* 年度比較 - 下方 12 個月份快速篩選標籤列 */
+.yoy-month-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px 6px;
+  border-top: 1px dashed #e2e8f0;
+}
+.yoy-month-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.yoy-month-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 16px;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s;
+  user-select: none;
+}
+.yoy-month-chip:hover {
+  border-color: #94a3b8;
+  background: #f1f5f9;
+}
+.yoy-month-chip.active {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #0284c7;
+  box-shadow: 0 1px 4px rgba(2, 132, 199, 0.25);
+}
+.yoy-month-chip.no-data {
+  opacity: 0.55;
+}
+.yoy-month-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.yoy-month-action-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.yoy-month-action-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
 .chart-container {
   background: #fff;
   margin: 10px 12px;

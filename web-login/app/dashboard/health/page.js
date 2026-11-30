@@ -349,6 +349,79 @@ function buildAbnormalChartData(grouped, ignoreMissing, isRowAbnormalFn) {
   return result;
 }
 
+const YOY_YEAR_COLORS = [
+  '#3b82f6', // 藍
+  '#f59e0b', // 橘
+  '#10b981', // 綠
+  '#8b5cf6', // 紫
+  '#ef4444', // 紅
+  '#06b6d4', // 青
+  '#ec4899', // 粉
+];
+
+/**
+ * 建立 Year-to-Year 年度比較圖表資料。
+ * 依據當前紀錄資料切分為不同年度，以 MM/DD 作為共同 X 軸對齊基準進行同期比較。
+ */
+function buildYoyChartData(grouped, ignoreMissing = false) {
+  if (!grouped || grouped.length === 0) return { data: [], years: [] };
+
+  const yearSet = new Set();
+  const mmddMap = {}; // mmdd -> { [year]: { sys, dia, pul, fullDate } }
+
+  grouped.forEach(g => {
+    if (!g.logicalDate || g.logicalDate.length < 10) return;
+    const yr = g.logicalDate.slice(0, 4);
+    const mmdd = g.logicalDate.slice(5, 10); // MM-DD
+    yearSet.add(yr);
+    if (!mmddMap[mmdd]) mmddMap[mmdd] = {};
+    mmddMap[mmdd][yr] = {
+      sys: g.allAvg.sys,
+      dia: g.allAvg.dia,
+      pul: g.allAvg.pul,
+      fullDate: g.logicalDate,
+    };
+  });
+
+  const years = Array.from(yearSet).sort(); // 由舊到新排序
+  const allMmDd = Object.keys(mmddMap).sort();
+  if (allMmDd.length === 0) return { data: [], years };
+
+  let targetMmDdList = allMmDd;
+
+  // 若不忽略空白日期，使用參考閏年 (2024) 展開連續日曆 MM-DD 軸以保留斷距
+  if (!ignoreMissing && allMmDd.length >= 2) {
+    const startRef = parseLocalDate(`2024-${allMmDd[0]} 00:00:00`);
+    const endRef = parseLocalDate(`2024-${allMmDd[allMmDd.length - 1]} 00:00:00`);
+    const expanded = [];
+    const cur = new Date(startRef);
+    while (cur <= endRef) {
+      const m = String(cur.getMonth() + 1).padStart(2, '0');
+      const d = String(cur.getDate()).padStart(2, '0');
+      expanded.push(`${m}-${d}`);
+      cur.setDate(cur.getDate() + 1);
+    }
+    targetMmDdList = expanded;
+  }
+
+  const data = targetMmDdList.map(mmdd => {
+    const entry = {
+      name: mmdd.replace('-', '/'),
+      mmdd,
+      yearDetails: mmddMap[mmdd] || {},
+    };
+    years.forEach(yr => {
+      const rec = mmddMap[mmdd]?.[yr];
+      entry[`sys_${yr}`] = rec?.sys ?? null;
+      entry[`dia_${yr}`] = rec?.dia ?? null;
+      entry[`pul_${yr}`] = rec?.pul ?? null;
+    });
+    return entry;
+  });
+
+  return { data, years };
+}
+
 // ========== 主元件 ==========
 
 export default function HealthDashboard() {
@@ -371,6 +444,10 @@ export default function HealthDashboard() {
   const [onlyAbnormalDays, setOnlyAbnormalDays] = useState(false);
   const [hideChart, setHideChart] = useState(false);
   const [abnormalAnalysis, setAbnormalAnalysis] = useState(false);
+  const [advancedChartMode, setAdvancedChartMode] = useState('period'); // 'period' (時段分析) | 'yoy' (年度比較)
+  const [yoyMetric, setYoyMetric] = useState('sys'); // 'sys' | 'dia' | 'pul'
+  const [yoyHiddenYears, setYoyHiddenYears] = useState({});
+  const [yoySelectedMonths, setYoySelectedMonths] = useState([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   const [abnormalLineVisibility, setAbnormalLineVisibility] = useState({
     allDay:    { active: true, sys: true, dia: true, pul: true },
     morning:   { active: true, sys: true, dia: true, pul: true },
@@ -517,12 +594,38 @@ export default function HealthDashboard() {
 
   // ===== 異常分析圖表資料 =====
   const abnormalChartData = useMemo(() => {
-    if (!abnormalAnalysis) return [];
+    if (!abnormalAnalysis || advancedChartMode !== 'period') return [];
     return buildAbnormalChartData(rawGrouped, ignoreMissingDates, isRowAbnormal);
-  }, [abnormalAnalysis, rawGrouped, ignoreMissingDates, isRowAbnormal]);
+  }, [abnormalAnalysis, advancedChartMode, rawGrouped, ignoreMissingDates, isRowAbnormal]);
+
+  // ===== Year-to-Year 年度比較圖表資料 =====
+  const yoyChartResult = useMemo(() => {
+    if (!abnormalAnalysis || advancedChartMode !== 'yoy') {
+      return { data: [], years: [], availableMonths: new Set() };
+    }
+    const rawYoy = buildYoyChartData(rawGrouped, ignoreMissingDates);
+    const selectedSet = new Set(yoySelectedMonths);
+    const filteredData = rawYoy.data.filter(d => {
+      const m = parseInt(d.mmdd.slice(0, 2), 10);
+      return selectedSet.has(m);
+    });
+
+    const availableMonths = new Set();
+    rawGrouped.forEach(g => {
+      if (g.logicalDate && g.logicalDate.length >= 7) {
+        availableMonths.add(parseInt(g.logicalDate.slice(5, 7), 10));
+      }
+    });
+
+    return { data: filteredData, years: rawYoy.years, availableMonths };
+  }, [abnormalAnalysis, advancedChartMode, rawGrouped, ignoreMissingDates, yoySelectedMonths]);
+
+  const isYoyMode = abnormalAnalysis && advancedChartMode === 'yoy';
 
   // ===== 圖表資料來源 (根據模式切換) =====
-  const activeChartData = abnormalAnalysis ? abnormalChartData : chartData;
+  const activeChartData = abnormalAnalysis
+    ? (isYoyMode ? yoyChartResult.data : abnormalChartData)
+    : chartData;
 
   // ===== Brush 可見的表格分組 =====
   const visibleGrouped = useMemo(() => {
@@ -849,48 +952,117 @@ export default function HealthDashboard() {
           {!hideChart && (
             <div className="chart-container" ref={chartContainerRef}>
               {abnormalAnalysis ? (
-                <div className="abnormal-legend-bar">
-                  {[
-                    { key: 'allDay',    label: '📊 全日均', color: '#22c55e', subColors: { sys: '#22c55e', dia: '#8b5cf6', pul: '#ef4444' } },
-                    { key: 'morning',   label: '☀️ 早上',   color: '#f59e0b', subColors: { sys: '#f59e0b', dia: '#d97706', pul: '#b45309' } },
-                    { key: 'afternoon', label: '🌤️ 午間',   color: '#06b6d4', subColors: { sys: '#06b6d4', dia: '#0891b2', pul: '#0e7490' } },
-                    { key: 'evening',   label: '🌙 晚上',   color: '#6366f1', subColors: { sys: '#6366f1', dia: '#4f46e5', pul: '#4338ca' } },
-                  ].map(item => {
-                    const vis = abnormalLineVisibility[item.key];
-                    return (
-                      <div key={item.key} className="abnormal-legend-group">
-                        {/* 維度主按鈕 */}
-                        <button
-                          className={`abnormal-legend-btn ${vis.active ? 'active' : ''}`}
-                          onClick={() => setAbnormalLineVisibility(prev => ({
-                            ...prev,
-                            [item.key]: { ...prev[item.key], active: !prev[item.key].active }
-                          }))}
-                          style={vis.active ? { '--btn-color': item.color } : {}}
-                        >
-                          {item.label}
-                        </button>
-                        {/* 子指標按鈕：僅在維度啟用時顯示 */}
-                        {vis.active && (
-                          <div className="abnormal-sub-btns">
-                            {[{ field: 'sys', label: '高壓' }, { field: 'dia', label: '低壓' }, { field: 'pul', label: '心率' }].map(sub => (
-                              <button
-                                key={sub.field}
-                                className={`abnormal-sub-btn ${vis[sub.field] ? 'active' : ''}`}
-                                style={vis[sub.field] ? { '--sub-color': item.subColors[sub.field] } : {}}
-                                onClick={() => setAbnormalLineVisibility(prev => ({
-                                  ...prev,
-                                  [item.key]: { ...prev[item.key], [sub.field]: !prev[item.key][sub.field] }
-                                }))}
-                              >
-                                {sub.label}
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                <div className="advanced-header-bar">
+                  {/* 左側：進階功能模式切換 */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div className="advanced-mode-switcher">
+                      <button
+                        type="button"
+                        className={`advanced-mode-tab ${advancedChartMode === 'period' ? 'active' : ''}`}
+                        onClick={() => { setAdvancedChartMode('period'); setBrushRange(null); }}
+                      >
+                        📊 時段趨勢分析
+                      </button>
+                      <button
+                        type="button"
+                        className={`advanced-mode-tab ${advancedChartMode === 'yoy' ? 'active' : ''}`}
+                        onClick={() => { setAdvancedChartMode('yoy'); setBrushRange(null); }}
+                      >
+                        📅 年度比較 (Year-to-Year)
+                      </button>
+                    </div>
+                    {isYoyMode && yoyChartResult.years.length <= 1 && (
+                      <span style={{ fontSize: '0.72rem', color: '#d97706', fontWeight: 500 }}>
+                        ※ 當前時間區間僅涵蓋單一年度，切換至「全部」可查看多年度同期對比
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 右側：依所選進階模式呈現對應控制項 */}
+                  {isYoyMode ? (
+                    <div className="yoy-controls-bar">
+                      {/* 指標單選 */}
+                      <div className="yoy-metric-group">
+                        {[
+                          { key: 'sys', label: '高壓' },
+                          { key: 'dia', label: '低壓' },
+                          { key: 'pul', label: '心率' },
+                        ].map(m => (
+                          <button
+                            key={m.key}
+                            type="button"
+                            className={`abnormal-sub-btn ${yoyMetric === m.key ? 'active' : ''}`}
+                            style={yoyMetric === m.key ? { '--sub-color': '#0284c7' } : {}}
+                            onClick={() => setYoyMetric(m.key)}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
                       </div>
-                    );
-                  })}
+                      {/* 年度開關按鈕 */}
+                      <div className="yoy-years-group">
+                        {yoyChartResult.years.map((yr, idx) => {
+                          const yrColor = YOY_YEAR_COLORS[idx % YOY_YEAR_COLORS.length];
+                          const isVis = !yoyHiddenYears[yr];
+                          return (
+                            <button
+                              key={yr}
+                              type="button"
+                              className={`abnormal-legend-btn ${isVis ? 'active' : ''}`}
+                              style={isVis ? { '--btn-color': yrColor } : {}}
+                              onClick={() => setYoyHiddenYears(prev => ({ ...prev, [yr]: !prev[yr] }))}
+                            >
+                              {yr}年
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="abnormal-legend-bar" style={{ padding: 0 }}>
+                      {[
+                        { key: 'allDay',    label: '📊 全日均', color: '#22c55e', subColors: { sys: '#22c55e', dia: '#8b5cf6', pul: '#ef4444' } },
+                        { key: 'morning',   label: '☀️ 早上',   color: '#f59e0b', subColors: { sys: '#f59e0b', dia: '#d97706', pul: '#b45309' } },
+                        { key: 'afternoon', label: '🌤️ 午間',   color: '#06b6d4', subColors: { sys: '#06b6d4', dia: '#0891b2', pul: '#0e7490' } },
+                        { key: 'evening',   label: '🌙 晚上',   color: '#6366f1', subColors: { sys: '#6366f1', dia: '#4f46e5', pul: '#4338ca' } },
+                      ].map(item => {
+                        const vis = abnormalLineVisibility[item.key];
+                        return (
+                          <div key={item.key} className="abnormal-legend-group">
+                            {/* 維度主按鈕 */}
+                            <button
+                              className={`abnormal-legend-btn ${vis.active ? 'active' : ''}`}
+                              onClick={() => setAbnormalLineVisibility(prev => ({
+                                ...prev,
+                                [item.key]: { ...prev[item.key], active: !prev[item.key].active }
+                              }))}
+                              style={vis.active ? { '--btn-color': item.color } : {}}
+                            >
+                              {item.label}
+                            </button>
+                            {/* 子指標按鈕：僅在維度啟用時顯示 */}
+                            {vis.active && (
+                              <div className="abnormal-sub-btns">
+                                {[{ field: 'sys', label: '高壓' }, { field: 'dia', label: '低壓' }, { field: 'pul', label: '心率' }].map(sub => (
+                                  <button
+                                    key={sub.field}
+                                    className={`abnormal-sub-btn ${vis[sub.field] ? 'active' : ''}`}
+                                    style={vis[sub.field] ? { '--sub-color': item.subColors[sub.field] } : {}}
+                                    onClick={() => setAbnormalLineVisibility(prev => ({
+                                      ...prev,
+                                      [item.key]: { ...prev[item.key], [sub.field]: !prev[item.key][sub.field] }
+                                    }))}
+                                  >
+                                    {sub.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="chart-legend">
@@ -918,6 +1090,59 @@ export default function HealthDashboard() {
                     content={({ active, payload, label }) => {
                       if (!active || !payload || payload.length === 0) return null;
                       const dataPoint = payload[0]?.payload;
+                      if (isYoyMode) {
+                        const details = dataPoint?.yearDetails || {};
+                        const metricLabel = yoyMetric === 'sys' ? '高壓' : yoyMetric === 'dia' ? '低壓' : '心率';
+                        const activeYears = yoyChartResult.years.filter(yr => !yoyHiddenYears[yr] && details[yr]);
+                        return (
+                          <div style={{
+                            backgroundColor: '#fff',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: 8,
+                            boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+                            padding: '10px 14px',
+                            fontSize: 13,
+                            minWidth: 210,
+                          }}>
+                            <p style={{ fontWeight: 700, marginBottom: 6, color: '#1e293b', borderBottom: '1px solid #f1f5f9', paddingBottom: 4 }}>
+                              📅 {label} (跨年度 {metricLabel} 比較)
+                            </p>
+                            {activeYears.length === 0 ? (
+                              <p style={{ color: '#94a3b8', fontSize: 12 }}>當日無量測紀錄</p>
+                            ) : (
+                              activeYears.map((yr, idx) => {
+                                const d = details[yr];
+                                const yrIdx = yoyChartResult.years.indexOf(yr);
+                                const yrColor = YOY_YEAR_COLORS[yrIdx % YOY_YEAR_COLORS.length];
+                                const val = d[yoyMetric];
+                                let diffEl = null;
+                                if (idx > 0 && val != null) {
+                                  const prevVal = details[activeYears[idx - 1]]?.[yoyMetric];
+                                  if (prevVal != null) {
+                                    const diff = val - prevVal;
+                                    const diffColor = diff > 0 ? '#ef4444' : diff < 0 ? '#16a34a' : '#64748b';
+                                    const diffText = diff > 0 ? `+${diff}` : `${diff}`;
+                                    diffEl = <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 600, color: diffColor }}>({diffText})</span>;
+                                  }
+                                }
+                                return (
+                                  <div key={yr} style={{ margin: '5px 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                                    <span style={{ fontWeight: 700, color: yrColor }}>● {yr}年</span>
+                                    <span style={{ color: '#334155', fontSize: 12 }}>
+                                      高 <b style={{ color: yoyMetric === 'sys' ? yrColor : '#0f172a', fontSize: yoyMetric === 'sys' ? 14 : 12 }}>{d.sys ?? '—'}</b>
+                                      {' / '}
+                                      低 <b style={{ color: yoyMetric === 'dia' ? yrColor : '#0f172a', fontSize: yoyMetric === 'dia' ? 14 : 12 }}>{d.dia ?? '—'}</b>
+                                      {' ❤️ '}
+                                      <b style={{ color: yoyMetric === 'pul' ? yrColor : '#0f172a', fontSize: yoyMetric === 'pul' ? 14 : 12 }}>{d.pul ?? '—'}</b>
+                                      {diffEl}
+                                    </span>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        );
+                      }
                       if (abnormalAnalysis) {
                         return (
                           <div style={{
@@ -994,10 +1219,29 @@ export default function HealthDashboard() {
 
                   {/* 高低標參考線 */}
                   {settings && (
-                    <>
-                      <ReferenceLine y={settings.sys_high} stroke="#ef4444" strokeDasharray="6 3" strokeWidth={1} label={{ value: `高壓高標 ${settings.sys_high}`, position: 'right', fontSize: 10, fill: '#ef4444' }} />
-                      <ReferenceLine y={settings.sys_low} stroke="#f97316" strokeDasharray="6 3" strokeWidth={1} />
-                    </>
+                    isYoyMode ? (
+                      yoyMetric === 'sys' ? (
+                        <>
+                          <ReferenceLine y={settings.sys_high} stroke="#ef4444" strokeDasharray="6 3" strokeWidth={1} label={{ value: `高壓高標 ${settings.sys_high}`, position: 'right', fontSize: 10, fill: '#ef4444' }} />
+                          <ReferenceLine y={settings.sys_low} stroke="#f97316" strokeDasharray="6 3" strokeWidth={1} label={{ value: `高壓低標 ${settings.sys_low}`, position: 'right', fontSize: 10, fill: '#f97316' }} />
+                        </>
+                      ) : yoyMetric === 'dia' ? (
+                        <>
+                          <ReferenceLine y={settings.dia_high} stroke="#ef4444" strokeDasharray="6 3" strokeWidth={1} label={{ value: `低壓高標 ${settings.dia_high}`, position: 'right', fontSize: 10, fill: '#ef4444' }} />
+                          <ReferenceLine y={settings.dia_low} stroke="#f97316" strokeDasharray="6 3" strokeWidth={1} label={{ value: `低壓低標 ${settings.dia_low}`, position: 'right', fontSize: 10, fill: '#f97316' }} />
+                        </>
+                      ) : (
+                        <>
+                          <ReferenceLine y={settings.hr_high} stroke="#ef4444" strokeDasharray="6 3" strokeWidth={1} label={{ value: `心率高標 ${settings.hr_high}`, position: 'right', fontSize: 10, fill: '#ef4444' }} />
+                          <ReferenceLine y={settings.hr_low} stroke="#f97316" strokeDasharray="6 3" strokeWidth={1} label={{ value: `心率低標 ${settings.hr_low}`, position: 'right', fontSize: 10, fill: '#f97316' }} />
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <ReferenceLine y={settings.sys_high} stroke="#ef4444" strokeDasharray="6 3" strokeWidth={1} label={{ value: `高壓高標 ${settings.sys_high}`, position: 'right', fontSize: 10, fill: '#ef4444' }} />
+                        <ReferenceLine y={settings.sys_low} stroke="#f97316" strokeDasharray="6 3" strokeWidth={1} />
+                      </>
+                    )
                   )}
 
                   {/* ===== 曲線 ===== */}
@@ -1010,6 +1254,30 @@ export default function HealthDashboard() {
                     const activeR = isLargeRange ? 4 : 5;
                     const sysW = isLargeRange ? 1.8 : 2.5;
                     const lineW = isLargeRange ? 1.5 : 2;
+
+                    if (isYoyMode) {
+                      return (
+                        <>
+                          {yoyChartResult.years.map((yr, idx) => {
+                            if (yoyHiddenYears[yr]) return null;
+                            const yrColor = YOY_YEAR_COLORS[idx % YOY_YEAR_COLORS.length];
+                            return (
+                              <Line
+                                key={yr}
+                                type="monotone"
+                                dataKey={`${yoyMetric}_${yr}`}
+                                name={`${yr}年`}
+                                stroke={yrColor}
+                                strokeWidth={lineW}
+                                dot={{ r: dotR, fill: yrColor }}
+                                activeDot={{ r: activeR }}
+                                connectNulls={ignoreMissingDates}
+                              />
+                            );
+                          })}
+                        </>
+                      );
+                    }
 
                     if (abnormalAnalysis) {
                       const alv = abnormalLineVisibility;
@@ -1060,6 +1328,68 @@ export default function HealthDashboard() {
                   )}
                 </LineChart>
               </ResponsiveContainer>
+
+              {/* 年度比較模式 - 下方 12 個月份快速篩選標籤 (保留上方 Brush 捲軸功能) */}
+              {isYoyMode && (
+                <div className="yoy-month-bar">
+                  <div className="yoy-month-chips">
+                    <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569', marginRight: '4px' }}>
+                      📅 快速選取月份：
+                    </span>
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => {
+                      const isChecked = yoySelectedMonths.includes(m);
+                      const hasData = yoyChartResult.availableMonths?.has(m);
+                      return (
+                        <label
+                          key={m}
+                          className={`yoy-month-chip ${isChecked ? 'active' : ''} ${!hasData ? 'no-data' : ''}`}
+                          title={hasData ? `顯示/隱藏 ${m} 月資料` : `${m} 月目前無量測紀錄`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {
+                              setYoySelectedMonths(prev =>
+                                prev.includes(m)
+                                  ? prev.filter(item => item !== m)
+                                  : [...prev, m].sort((a, b) => a - b)
+                              );
+                              setBrushRange(null);
+                              setBrushKey(k => k + 1);
+                            }}
+                            style={{ display: 'none' }}
+                          />
+                          <span>{isChecked ? '✓ ' : ''}{m}月</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="yoy-month-actions">
+                    <button
+                      type="button"
+                      className="yoy-month-action-btn"
+                      onClick={() => {
+                        setYoySelectedMonths([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+                        setBrushRange(null);
+                        setBrushKey(k => k + 1);
+                      }}
+                    >
+                      全選
+                    </button>
+                    <button
+                      type="button"
+                      className="yoy-month-action-btn"
+                      onClick={() => {
+                        setYoySelectedMonths([]);
+                        setBrushRange(null);
+                        setBrushKey(k => k + 1);
+                      }}
+                    >
+                      全取消
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
