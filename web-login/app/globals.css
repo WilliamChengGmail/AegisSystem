@@ -729,6 +729,45 @@ body {
   border-color: #bfdbfe;
 }
 
+/* 未符合兩筆以上基礎之單筆資料整列標註 */
+.record-row.insufficient-batch {
+  background: #f3e8ff;
+  border-color: #d8b4fe;
+  box-shadow: inset 4px 0 0 #9333ea;
+}
+.insufficient-batch-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #7e22ce;
+  background: #e9d5ff;
+  border: 1px solid #c084fc;
+  white-space: nowrap;
+}
+.insufficient-batch-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #faf5ff;
+  border: 1px solid #e9d5ff;
+  color: #6b21a8;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.insufficient-legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: #f3e8ff;
+  border: 1.5px solid #9333ea;
+  flex-shrink: 0;
+}
+
 .record-period-icon {
   font-size: 0.85rem;
   flex-shrink: 0;

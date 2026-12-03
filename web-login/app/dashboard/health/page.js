@@ -180,18 +180,50 @@ function groupIntoBatches(rows) {
 
 /**
  * 對分批後的資料套用篩選條件。
- * option: 'none' | 'first_two' | 'last_two' | 'highest_two_sys' | 'lowest_two_sys'
+ * option: 'none' | 'first_two' | 'last_two' | 'highest_two_sys' | 'lowest_two_sys' | 'admin_under_three'
  * 回傳: 過濾後的一維陣列。
  */
 function applyBatchFilter(rows, option) {
   if (option === 'none') return rows;
   const batches = groupIntoBatches(rows);
-  const result = [];
 
+  // 管理者專屬模式：檢視當天至少有一次連續檢測少於三次的所有資料
+  // 且不足 2 筆（單筆）的連續批次將標記 _insufficientBatch: true（整列底色標註）
+  if (option === 'admin_under_three') {
+    const batchesByDay = new Map();
+    batches.forEach(batch => {
+      const { logicalDate } = assignLogicalDate(batch[0].date);
+      if (!batchesByDay.has(logicalDate)) {
+        batchesByDay.set(logicalDate, []);
+      }
+      batchesByDay.get(logicalDate).push(batch);
+    });
+
+    const adminResult = [];
+    batchesByDay.forEach(dayBatches => {
+      const hasUnderThree = dayBatches.some(batch => batch.length < 3);
+      if (!hasUnderThree) return;
+
+      dayBatches.forEach(batch => {
+        if (batch.length < 2) {
+          adminResult.push({ ...batch[0], _insufficientBatch: true });
+        } else {
+          adminResult.push(...batch);
+        }
+      });
+    });
+    return adminResult;
+  }
+
+  const result = [];
   batches.forEach(batch => {
     if (batch.length <= 2) {
-      // 批次筆數不超過 2，全數保留
-      result.push(...batch);
+      // 批次筆數不超過 2 全數保留；在「取前兩筆 / 取後兩筆」模式下不足 2 筆（僅 1 筆）則整列標記底色
+      if (batch.length < 2 && (option === 'first_two' || option === 'last_two')) {
+        result.push({ ...batch[0], _insufficientBatch: true });
+      } else {
+        result.push(...batch);
+      }
       return;
     }
 
@@ -555,13 +587,15 @@ export default function HealthDashboard() {
 
   // ===== 頁面檢視篩選 (時間區間 + 頁面連續資料批次過濾) =====
   const filteredData = useMemo(() => {
-    return applyBatchFilter(rangeFilteredData, batchFilterOption);
-  }, [rangeFilteredData, batchFilterOption]);
+    const safeOption = (batchFilterOption === 'admin_under_three' && userRole !== 'admins') ? 'none' : batchFilterOption;
+    return applyBatchFilter(rangeFilteredData, safeOption);
+  }, [rangeFilteredData, batchFilterOption, userRole]);
 
   // ===== 列印專屬資料來源 (依據列印選項之連續資料篩選計算，影響整份列印文件) =====
   const printSourceData = useMemo(() => {
-    return applyBatchFilter(rangeFilteredData, printBatchFilter);
-  }, [rangeFilteredData, printBatchFilter]);
+    const safePrintOption = (printBatchFilter === 'admin_under_three' && userRole !== 'admins') ? 'none' : printBatchFilter;
+    return applyBatchFilter(rangeFilteredData, safePrintOption);
+  }, [rangeFilteredData, printBatchFilter, userRole]);
 
   // ===== 判斷單筆紀錄是否異常 (高標或低標) =====
   const isRowAbnormal = useCallback((row) => {
@@ -894,6 +928,9 @@ export default function HealthDashboard() {
             <option value="last_two">取後兩筆</option>
             <option value="highest_two_sys">取最高收縮壓兩筆</option>
             <option value="lowest_two_sys">取最低收縮壓兩筆</option>
+            {userRole === 'admins' && (
+              <option value="admin_under_three">🔒 [管理員] 當日含未滿三次連續檢測之所有資料</option>
+            )}
           </select>
         </div>
 
@@ -1395,6 +1432,12 @@ export default function HealthDashboard() {
 
           {/* ===== 資料表格 ===== */}
           <div className="data-table-wrapper" ref={tableRef} style={abnormalAnalysis ? { display: 'none' } : undefined}>
+            {(batchFilterOption === 'first_two' || batchFilterOption === 'last_two' || (batchFilterOption === 'admin_under_three' && userRole === 'admins')) && !hideRecordDetails && (
+              <div className="insufficient-batch-legend">
+                <span className="insufficient-legend-swatch" />
+                <span>紫底標註列：該次連續量測不足 2 筆（僅單筆量測，未符合兩筆以上基礎）</span>
+              </div>
+            )}
             {visibleGrouped.map(g => (
               <div
                 key={g.logicalDate}
@@ -1422,7 +1465,11 @@ export default function HealthDashboard() {
 
                 {/* 明細列 */}
                 {!hideRecordDetails && g.allRows.map((row, idx) => (
-                  <div key={`${row.date}-${idx}`} className={`record-row period-${row.period}`}>
+                  <div
+                    key={`${row.date}-${idx}`}
+                    className={`record-row period-${row.period}${row._insufficientBatch ? ' insufficient-batch' : ''}`}
+                    title={row._insufficientBatch ? '此筆為單筆量測，未符合連續兩筆以上基礎' : undefined}
+                  >
                     <span className="record-period-icon">{periodIcon(row.period)}</span>
                     <span className="record-time">{fmtTime(row.date)}</span>
 
@@ -1436,6 +1483,10 @@ export default function HealthDashboard() {
                       <span className="metric-label" style={{ marginRight: '4px' }}>心率</span>
                       ❤️ {row.pul}
                     </span>
+
+                    {row._insufficientBatch && (
+                      <span className="insufficient-batch-badge">不足2筆</span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1507,6 +1558,9 @@ export default function HealthDashboard() {
                 <option value="last_two">每次量測時間最晚 2 筆</option>
                 <option value="highest_two_sys">每次量測收縮壓最高 2 筆</option>
                 <option value="lowest_two_sys">每次量測收縮壓最低 2 筆</option>
+                {userRole === 'admins' && (
+                  <option value="admin_under_three">🔒 [管理員] 當日含未滿三次連續檢測之所有資料</option>
+                )}
               </select>
               <p style={{ fontSize: '0.75rem', color: '#15803d', marginTop: '4px' }}>
                 ※ 此篩選會同步計算並反映於上方趨勢折線圖、每日全日均與下方資料表格。

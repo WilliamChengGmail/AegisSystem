@@ -342,6 +342,7 @@ export function generateHealthReportHtml(records, settings, options = {}) {
   // 1. 資料按時間由舊到新排序 (符合醫學常規與範本)
   const sorted = [...records].sort((a, b) => a.date.localeCompare(b.date));
   const dailyGroups = groupDailyRecords(sorted);
+  const hasInsufficientBatch = sorted.some(r => Boolean(r._insufficientBatch));
 
   // 判斷資料篩選區間是否發生跨年度 (若跨年，表格日期欄位將自動包含年份後兩碼)
   const years = new Set(sorted.map(r => r.date.split(' ')[0].split('-')[0]));
@@ -475,8 +476,9 @@ export function generateHealthReportHtml(records, settings, options = {}) {
           }
         }).join('');
 
+        const rowClass = r._insufficientBatch ? 'row-detail row-insufficient-batch' : 'row-detail';
         rowsHtmlArr.push(`
-          <tr class="row-detail">
+          <tr class="${rowClass}">
             ${rowCells}
           </tr>
         `);
@@ -647,6 +649,13 @@ export function generateHealthReportHtml(records, settings, options = {}) {
     tr.row-detail:hover {
       background-color: #f8fafc;
     }
+    /* 未符合兩筆以上基礎之單筆資料整列底色標註 */
+    tr.row-detail.row-insufficient-batch {
+      background-color: #f3e8ff !important;
+    }
+    tr.row-detail.row-insufficient-batch:hover {
+      background-color: #e9d5ff !important;
+    }
 
     /* 欄位微調與字體辨識度優化 */
     .col-date     { font-weight: 600; color: #0f172a; font-size: 14px; }
@@ -710,6 +719,9 @@ export function generateHealthReportHtml(records, settings, options = {}) {
         ${advancedChart ? `
           <span class="legend-item" style="color: #d97706;"><span class="legend-line" style="background: #f59e0b; border-bottom: 1px dashed #d97706;"></span> ☀️早晨</span>
           <span class="legend-item" style="color: #2563eb;"><span class="legend-line" style="background: #3b82f6; border-bottom: 1px dashed #2563eb;"></span> 🌙晚間</span>
+        ` : ''}
+        ${hasInsufficientBatch ? `
+          <span class="legend-item" style="color: #7e22ce;"><span class="legend-line" style="background: #f3e8ff; border: 1.5px solid #9333ea; height: 10px;"></span> 紫底：單筆（不足2筆）</span>
         ` : ''}
       </div>
     </div>
