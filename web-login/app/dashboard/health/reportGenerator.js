@@ -4,6 +4,8 @@
  * 維護者 / 製作者: Office of William
  */
 
+import { processHealthRecords, PERIOD_META, FILTER_MODE_LABELS } from './healthFilterLogic.js';
+
 /**
  * 格式化日期為表格顯示用
  * 若跨年度 (isCrossYear = true) -> 包含年份後兩碼，如 "25年12月31日"、"26年1月5日"
@@ -158,8 +160,8 @@ function generateSvgChart(dailyGroups, options = {}) {
   dailyGroups.forEach(g => {
     if (g.allAvg.sys && g.allAvg.sys > maxSys) maxSys = g.allAvg.sys;
     if (advancedChart) {
-      if (g.morningAvg.sys && g.morningAvg.sys > maxSys) maxSys = g.morningAvg.sys;
-      if (g.eveningAvg.sys && g.eveningAvg.sys > maxSys) maxSys = g.eveningAvg.sys;
+      if (g.morningAvg?.sys && g.morningAvg.sys > maxSys) maxSys = g.morningAvg.sys;
+      if (g.eveningAvg?.sys && g.eveningAvg.sys > maxSys) maxSys = g.eveningAvg.sys;
     }
   });
 
@@ -336,16 +338,30 @@ export function generateHealthReportHtml(records, settings, options = {}) {
       weight: false,
       mark: false
     },
-    targetUserName = ''
+    targetUserName = '',
+    dailyGroups: providedDailyGroups = null,
+    batchFilterOption = 'none',
   } = options;
 
-  // 1. 資料按時間由舊到新排序 (符合醫學常規與範本)
-  const sorted = [...records].sort((a, b) => a.date.localeCompare(b.date));
-  const dailyGroups = groupDailyRecords(sorted);
-  const hasInsufficientBatch = sorted.some(r => Boolean(r._insufficientBatch));
+  // 1. 取得正規化後之每日資料組（由舊到新排序；優先採用共用三層邏輯計算結果）
+  const rawDailyGroups = Array.isArray(providedDailyGroups)
+    ? providedDailyGroups
+    : processHealthRecords(records, batchFilterOption).dailyGroups;
+
+  const dailyGroups = [...rawDailyGroups]
+    .map(g => ({
+      ...g,
+      date: g.logicalDate || g.date,
+      rows: [...(g.allRows || g.rows || [])].sort((a, b) => a.date.localeCompare(b.date)),
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const allReportRows = dailyGroups.flatMap(g => g.rows).sort((a, b) => a.date.localeCompare(b.date));
+  const hasUnmet1 = allReportRows.some(r => r._continuityStatus === 'unmet_1');
+  const hasUnmet2 = allReportRows.some(r => r._continuityStatus === 'unmet_2');
 
   // 判斷資料篩選區間是否發生跨年度 (若跨年，表格日期欄位將自動包含年份後兩碼)
-  const years = new Set(sorted.map(r => r.date.split(' ')[0].split('-')[0]));
+  const years = new Set(allReportRows.map(r => r.date.split(' ')[0].split('-')[0]));
   const isCrossYear = years.size > 1;
 
   // 2. 門檻標準 (預設: 收縮壓 140/90, 舒張壓 90/60, 心率 100/60)
@@ -356,7 +372,7 @@ export function generateHealthReportHtml(records, settings, options = {}) {
   const hrHigh = Number(settings?.hr_high) || 100;
   const hrLow = Number(settings?.hr_low) || 60;
 
-  const rangeHeader = formatRangeHeader(sorted);
+  const rangeHeader = formatRangeHeader(allReportRows);
   const svgChart = includeChart ? generateSvgChart(dailyGroups, { advancedChart, ignoreMissingDates }) : '';
 
   // 3. 計算動態欄位與權重比例
@@ -432,7 +448,7 @@ export function generateHealthReportHtml(records, settings, options = {}) {
 
     // === 每筆量測明細列 (若未勾選「隱藏表格明細」時展開) ===
     if (!hideRecordDetails) {
-      g.rows.forEach((r, rIdx) => {
+      const renderDetailRow = (r, detailDateText, groupMetaText = '') => {
         const timeLabel = formatHourMinute(r.date);
         const sys = Number(r.sys);
         const dia = Number(r.dia);
@@ -446,13 +462,27 @@ export function generateHealthReportHtml(records, settings, options = {}) {
         const diaStyle = isDiaAb ? 'background-color: #f7b9a4; font-weight: 700;' : '';
         const pulStyle = isPulAb ? 'background-color: #f7b9a4; font-weight: 700;' : '';
 
-        // 若無日均列，則由當日首筆明細顯示日期；若有日均列，明細列日期保持留空以利版面聚焦
-        const detailDateText = (!showDailyAvg && rIdx === 0) ? dateLabel : '';
+        const status = r._continuityStatus;
+        const rowClass =
+          status === 'unmet_1'
+            ? 'row-detail row-unmet-1'
+            : status === 'unmet_2'
+              ? 'row-detail row-unmet-2'
+              : 'row-detail';
+
+        const statusTagHtml =
+          status === 'unmet_1'
+            ? `<span class="tag-unmet tag-unmet-1">未滿足連續資料(1)</span>`
+            : status === 'unmet_2'
+              ? `<span class="tag-unmet tag-unmet-2">未滿足連續資料(2)</span>`
+              : '';
 
         const rowCells = baseCols.map(c => {
           switch (c.key) {
-            case 'date':
-              return `<td class="${c.className}" style="font-weight: 600; color: #0f172a;">${detailDateText}</td>`;
+            case 'date': {
+              const content = [detailDateText, groupMetaText, statusTagHtml].filter(Boolean).join(' ');
+              return `<td class="${c.className}" style="font-weight: 600; color: #0f172a;">${content}</td>`;
+            }
             case 'time':
               return `<td class="${c.className}">${timeLabel}</td>`;
             case 'sys':
@@ -476,13 +506,78 @@ export function generateHealthReportHtml(records, settings, options = {}) {
           }
         }).join('');
 
-        const rowClass = r._insufficientBatch ? 'row-detail row-insufficient-batch' : 'row-detail';
         rowsHtmlArr.push(`
           <tr class="${rowClass}">
             ${rowCells}
           </tr>
         `);
-      });
+      };
+
+      if (g.track === 'track2' && g.periodGroups) {
+        let firstRowRendered = false;
+        ['morning', 'afternoon', 'evening'].forEach(pKey => {
+          const pGroups = g.periodGroups[pKey] || [];
+          const pMeta = PERIOD_META[pKey];
+          pGroups.forEach(pg => {
+            // 軌道 2 群組摘要列（呈現早/午/晚、第幾組與組均）
+            const gSys = pg.groupAvg?.sys;
+            const gDia = pg.groupAvg?.dia;
+            const gPul = pg.groupAvg?.pul;
+            const isGSysAb = gSys != null && (gSys >= sysHigh || gSys <= sysLow);
+            const isGDiaAb = gDia != null && (gDia >= diaHigh || gDia <= diaLow);
+            const isGPulAb = gPul != null && (gPul >= hrHigh || gPul <= hrLow);
+
+            const groupSummaryCells = baseCols.map(c => {
+              switch (c.key) {
+                case 'date': {
+                  const datePrefix = (!showDailyAvg && !firstRowRendered) ? `${dateLabel} ` : '';
+                  const reassignTag = pg.reassignedFromPeriod ? ' (跨時段併入)' : '';
+                  return `<td class="${c.className}" style="font-weight: 700; color: #334155;">${datePrefix}${pMeta.icon}${pMeta.shortLabel} 第${pg.order}組${reassignTag}</td>`;
+                }
+                case 'time': {
+                  const modeHint = pg.continuityStatus === 'met'
+                    ? `${pg.rawCount}→${FILTER_MODE_LABELS[g.filterMode] || ''}`
+                    : pg.continuityStatus === 'unmet_1'
+                      ? '未滿足(1)'
+                      : '未滿足(2)';
+                  return `<td class="${c.className}" style="font-size: 12px; font-weight: 700; color: #475569;">組均 (${modeHint})</td>`;
+                }
+                case 'sys':
+                  return `<td class="${c.className}" style="${isGSysAb ? 'background-color: #f7b9a4; font-weight: 700; color: #b91c1c;' : 'font-weight: 700; color: #1e293b;'}">${gSys ?? ''}</td>`;
+                case 'dia':
+                  return `<td class="${c.className}" style="${isGDiaAb ? 'background-color: #f7b9a4; font-weight: 700; color: #b91c1c;' : 'font-weight: 700; color: #1e293b;'}">${gDia ?? ''}</td>`;
+                case 'pul':
+                  return `<td class="${c.className}" style="${isGPulAb ? 'background-color: #f7b9a4; font-weight: 700; color: #b91c1c;' : 'font-weight: 700; color: #1e293b;'}">${gPul ?? ''}</td>`;
+                default:
+                  return `<td class="${c.className}" style="color: #94a3b8;">-</td>`;
+              }
+            }).join('');
+
+            const summaryClass =
+              pg.continuityStatus === 'unmet_1'
+                ? 'row-group-summary status-unmet-1'
+                : pg.continuityStatus === 'unmet_2'
+                  ? 'row-group-summary status-unmet-2'
+                  : 'row-group-summary';
+
+            rowsHtmlArr.push(`
+              <tr class="${summaryClass}">
+                ${groupSummaryCells}
+              </tr>
+            `);
+            firstRowRendered = true;
+
+            pg.rows.forEach(r => {
+              renderDetailRow(r, '');
+            });
+          });
+        });
+      } else {
+        g.rows.forEach((r, rIdx) => {
+          const detailDateText = (!showDailyAvg && rIdx === 0) ? dateLabel : '';
+          renderDetailRow(r, detailDateText);
+        });
+      }
     }
   });
 
@@ -642,6 +737,18 @@ export function generateHealthReportHtml(records, settings, options = {}) {
       height: 31px;
     }
 
+    /* 群組摘要列（軌道 2 組均呈現） */
+    tr.row-group-summary {
+      background-color: #f1f5f9;
+      font-size: 13px;
+    }
+    tr.row-group-summary.status-unmet-1 {
+      background-color: #eff6ff;
+    }
+    tr.row-group-summary.status-unmet-2 {
+      background-color: #faf5ff;
+    }
+
     /* 明細資料列 */
     tr.row-detail {
       background-color: #ffffff;
@@ -649,12 +756,30 @@ export function generateHealthReportHtml(records, settings, options = {}) {
     tr.row-detail:hover {
       background-color: #f8fafc;
     }
-    /* 未符合兩筆以上基礎之單筆資料整列底色標註 */
-    tr.row-detail.row-insufficient-batch {
+    /* 未滿足連續資料整列底色標註：1 筆淡藍底、2 筆淡紫底 */
+    tr.row-detail.row-unmet-1 {
+      background-color: #dbeafe !important;
+    }
+    tr.row-detail.row-unmet-2 {
       background-color: #f3e8ff !important;
     }
-    tr.row-detail.row-insufficient-batch:hover {
-      background-color: #e9d5ff !important;
+    .tag-unmet {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      white-space: nowrap;
+    }
+    .tag-unmet-1 {
+      color: #1d4ed8;
+      background-color: #bfdbfe;
+      border: 1px solid #60a5fa;
+    }
+    .tag-unmet-2 {
+      color: #7e22ce;
+      background-color: #e9d5ff;
+      border: 1px solid #c084fc;
     }
 
     /* 欄位微調與字體辨識度優化 */
@@ -720,8 +845,11 @@ export function generateHealthReportHtml(records, settings, options = {}) {
           <span class="legend-item" style="color: #d97706;"><span class="legend-line" style="background: #f59e0b; border-bottom: 1px dashed #d97706;"></span> ☀️早晨</span>
           <span class="legend-item" style="color: #2563eb;"><span class="legend-line" style="background: #3b82f6; border-bottom: 1px dashed #2563eb;"></span> 🌙晚間</span>
         ` : ''}
-        ${hasInsufficientBatch ? `
-          <span class="legend-item" style="color: #7e22ce;"><span class="legend-line" style="background: #f3e8ff; border: 1.5px solid #9333ea; height: 10px;"></span> 紫底：單筆（不足2筆）</span>
+        ${hasUnmet1 ? `
+          <span class="legend-item" style="color: #1d4ed8;"><span class="legend-line" style="background: #dbeafe; border: 1.5px solid #2563eb; height: 10px;"></span> 淡藍底：未滿足連續資料(1)</span>
+        ` : ''}
+        ${hasUnmet2 ? `
+          <span class="legend-item" style="color: #7e22ce;"><span class="legend-line" style="background: #f3e8ff; border: 1.5px solid #9333ea; height: 10px;"></span> 淡紫底：未滿足連續資料(2)</span>
         ` : ''}
       </div>
     </div>

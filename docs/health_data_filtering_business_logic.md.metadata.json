@@ -1,0 +1,12 @@
+{
+  "title": "AegisSystem 健康數據篩選與平均計算商務邏輯規格書",
+  "author": "Office of William",
+  "version": "1.0.0",
+  "last_modified": "2026-12-04T16:18:45+08:00",
+  "related_files": [
+    "web-login/app/dashboard/health/page.js",
+    "web-login/app/dashboard/health/reportGenerator.js",
+    "web-login/app/globals.css",
+    "web-login/app/api/health/route.js"
+  ]
+}

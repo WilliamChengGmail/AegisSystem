@@ -725,47 +725,151 @@ body {
   border-color: #bbf7d0;
 }
 .record-row.period-evening {
-  background: #eff6ff;
-  border-color: #bfdbfe;
+  background: #f8fafc;
+  border-color: #cbd5e1;
 }
 
-/* 未符合兩筆以上基礎之單筆資料整列標註 */
-.record-row.insufficient-batch {
+/* 連續資料未滿足狀態：1 筆(淡藍底)、2 筆(淡紫底) */
+.record-row.continuity-unmet-1 {
+  background: #dbeafe;
+  border-color: #60a5fa;
+  box-shadow: inset 4px 0 0 #2563eb;
+}
+.record-row.continuity-unmet-2 {
   background: #f3e8ff;
-  border-color: #d8b4fe;
+  border-color: #c084fc;
   box-shadow: inset 4px 0 0 #9333ea;
 }
-.insufficient-batch-badge {
+.continuity-badge {
   margin-left: auto;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 9999px;
   font-size: 0.72rem;
   font-weight: 700;
+  white-space: nowrap;
+}
+.continuity-badge.badge-unmet-1 {
+  color: #1d4ed8;
+  background: #bfdbfe;
+  border: 1px solid #60a5fa;
+}
+.continuity-badge.badge-unmet-2 {
   color: #7e22ce;
   background: #e9d5ff;
   border: 1px solid #c084fc;
-  white-space: nowrap;
 }
-.insufficient-batch-legend {
+
+/* 雙色標註圖例列 */
+.continuity-legend-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  font-size: 0.8rem;
+  color: #334155;
+}
+.continuity-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  margin-bottom: 10px;
-  border-radius: 8px;
-  background: #faf5ff;
-  border: 1px solid #e9d5ff;
-  color: #6b21a8;
-  font-size: 0.8rem;
-  font-weight: 600;
+  gap: 7px;
 }
-.insufficient-legend-swatch {
+.continuity-swatch {
   width: 14px;
   height: 14px;
   border-radius: 4px;
+  flex-shrink: 0;
+}
+.continuity-swatch.swatch-unmet-1 {
+  background: #dbeafe;
+  border: 1.5px solid #2563eb;
+}
+.continuity-swatch.swatch-unmet-2 {
   background: #f3e8ff;
   border: 1.5px solid #9333ea;
-  flex-shrink: 0;
+}
+
+/* 軌道 2 群組摘要列（組均呈現） */
+.period-batch-block {
+  margin-top: 2px;
+}
+.period-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 14px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-top: none;
+  font-size: 0.8rem;
+  color: #334155;
+}
+.period-group-header.status-unmet_1 {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+.period-group-header.status-unmet_2 {
+  background: #faf5ff;
+  border-color: #d8b4fe;
+}
+.period-group-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.group-rule-chip {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 9999px;
+}
+.group-rule-chip.met {
+  background: #e2e8f0;
+  color: #475569;
+}
+.group-rule-chip.unmet-1 {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border: 1px solid #93c5fd;
+}
+.group-rule-chip.unmet-2 {
+  background: #f3e8ff;
+  color: #7e22ce;
+  border: 1px solid #d8b4fe;
+}
+.group-reassigned-chip {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+.period-group-avg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+.group-avg-label {
+  font-size: 0.72rem;
+  color: #64748b;
+  margin-right: 4px;
+}
+.group-avg-heart {
+  margin-left: 6px;
+  font-size: 0.8rem;
 }
 
 .record-period-icon {

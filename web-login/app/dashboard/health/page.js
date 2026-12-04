@@ -7,6 +7,15 @@ import {
   ResponsiveContainer, Brush, ReferenceLine
 } from 'recharts';
 import { printHealthReport, exportHealthReportHtml } from './reportGenerator';
+import {
+  FILTER_MODE_LABELS,
+  PERIOD_META,
+  parseLocalDate,
+  fmtDate,
+  fmtTime,
+  fmtISO,
+  processHealthRecords,
+} from './healthFilterLogic';
 
 // ========== 常數 ==========
 
@@ -21,238 +30,7 @@ const RANGES = [
   { label: '全部', value: 'all' },
 ];
 
-// ========== 工具函數 ==========
-
-/** 解析 "YYYY-MM-DD HH:MM:SS" 字串，不做時區轉換（資料庫已是 UTC+8） */
-function parseLocalDate(dateStr) {
-  const [datePart, timePart] = dateStr.split(' ');
-  const [y, m, d] = datePart.split('-').map(Number);
-  const [hh, mm, ss] = (timePart || '00:00:00').split(':').map(Number);
-  return new Date(y, m - 1, d, hh, mm, ss);
-}
-
-/** 格式化為 YYYY/MM/DD */
-function fmtDate(dateStr) {
-  const d = parseLocalDate(dateStr);
-  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** 格式化為 HH:MM:SS */
-function fmtTime(dateStr) {
-  const d = parseLocalDate(dateStr);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-}
-
-/** 格式化為 YYYY-MM-DD */
-function fmtISO(date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-/**
- * 將一筆量測紀錄指派到邏輯日期與時段。
- * - 凌晨 00:00 ~ 02:29 → 歸屬到「前一天的晚上」
- * - 02:30 ~ 11:59 → 早上
- * - 12:00 ~ 17:59 → 午間
- * - 18:00 ~ 23:59 → 晚上
- */
-function assignLogicalDate(dateStr) {
-  const d = parseLocalDate(dateStr);
-  const hour = d.getHours();
-  const minute = d.getMinutes();
-  const totalMinutes = hour * 60 + minute;
-
-  let logicalDate;
-  let period;
-
-  if (totalMinutes < 150) {
-    // 00:00 ~ 02:29 → 前一天的晚上
-    const prev = new Date(d);
-    prev.setDate(prev.getDate() - 1);
-    logicalDate = fmtISO(prev);
-    period = 'evening';
-  } else if (totalMinutes < 720) {
-    // 02:30 ~ 11:59 → 早上
-    logicalDate = fmtISO(d);
-    period = 'morning';
-  } else if (totalMinutes < 1080) {
-    // 12:00 ~ 17:59 → 午間
-    logicalDate = fmtISO(d);
-    period = 'afternoon';
-  } else {
-    // 18:00 ~ 23:59 → 晚上
-    logicalDate = fmtISO(d);
-    period = 'evening';
-  }
-
-  return { logicalDate, period, localHour: hour };
-}
-
-/** 計算陣列中某欄位的平均值 */
-function avgOf(rows, field) {
-  const vals = rows.map(r => r[field]).filter(v => v != null);
-  if (vals.length === 0) return null;
-  return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
-}
-
-/**
- * 將原始量測資料依邏輯日期分組。
- * 回傳: [{ logicalDate, allAvg, morningAvg, afternoonAvg, eveningAvg,
- *          morningRows, afternoonRows, eveningRows, allRows }]
- * 排序: 日期從新到舊
- */
-function groupByLogicalDate(rows) {
-  const map = {};
-
-  rows.forEach(r => {
-    const { logicalDate, period } = assignLogicalDate(r.date);
-    if (!map[logicalDate]) {
-      map[logicalDate] = { morning: [], afternoon: [], evening: [], all: [] };
-    }
-    const enriched = { ...r, period };
-    map[logicalDate][period].push(enriched);
-    map[logicalDate].all.push(enriched);
-  });
-
-  // 轉為陣列，新到舊排序
-  return Object.entries(map)
-    .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([logicalDate, g]) => ({
-      logicalDate,
-      displayDate: `${logicalDate.replace(/-/g, '/')}`,
-      allAvg: { sys: avgOf(g.all, 'sys'), dia: avgOf(g.all, 'dia'), pul: avgOf(g.all, 'pul') },
-      morningAvg: g.morning.length > 0
-        ? { sys: avgOf(g.morning, 'sys'), dia: avgOf(g.morning, 'dia'), pul: avgOf(g.morning, 'pul') } : null,
-      afternoonAvg: g.afternoon.length > 0
-        ? { sys: avgOf(g.afternoon, 'sys'), dia: avgOf(g.afternoon, 'dia'), pul: avgOf(g.afternoon, 'pul') } : null,
-      eveningAvg: g.evening.length > 0
-        ? { sys: avgOf(g.evening, 'sys'), dia: avgOf(g.evening, 'dia'), pul: avgOf(g.evening, 'pul') } : null,
-      morningRows: g.morning.sort((a, b) => b.date.localeCompare(a.date)),
-      afternoonRows: g.afternoon.sort((a, b) => b.date.localeCompare(a.date)),
-      eveningRows: g.evening.sort((a, b) => b.date.localeCompare(a.date)),
-      allRows: g.all.sort((a, b) => b.date.localeCompare(a.date)),
-    }));
-}
-
-/**
- * 依時間區間過濾原始資料 (前端篩選)。
- * range: '3','7','14'... 或 'all' 或 'custom'
- */
-function filterByRange(allData, range, customStart, customEnd) {
-  if (range === 'all') return allData;
-
-  if (range === 'custom' && customStart && customEnd) {
-    const startStr = `${customStart} 00:00:00`;
-    const endStr = `${customEnd} 23:59:59`;
-    return allData.filter(r => r.date >= startStr && r.date <= endStr);
-  }
-
-  const days = parseInt(range) || 3;
-  const now = new Date();
-  const cutoff = new Date(now);
-  cutoff.setDate(cutoff.getDate() - days);
-  const cutoffStr = fmtISO(cutoff) + ' 00:00:00';
-
-  return allData.filter(r => r.date >= cutoffStr);
-}
-
-/**
- * 將原始量測資料依時間排序後，依據「兩分鐘內」規則分批。
- * 回傳: [[row, row, ...], [row, ...], ...]
- */
-function groupIntoBatches(rows) {
-  if (rows.length === 0) return [];
-  // 依時間由舊到新排序
-  const sorted = [...rows].sort((a, b) => a.date.localeCompare(b.date));
-  const batches = [[sorted[0]]];
-
-  for (let i = 1; i < sorted.length; i++) {
-    const prev = parseLocalDate(sorted[i - 1].date);
-    const curr = parseLocalDate(sorted[i].date);
-    const diffMs = Math.abs(curr - prev);
-    if (diffMs <= 120000) { // 2 分鐘 = 120,000 毫秒
-      batches[batches.length - 1].push(sorted[i]);
-    } else {
-      batches.push([sorted[i]]);
-    }
-  }
-  return batches;
-}
-
-/**
- * 對分批後的資料套用篩選條件。
- * option: 'none' | 'first_two' | 'last_two' | 'highest_two_sys' | 'lowest_two_sys' | 'admin_under_three'
- * 回傳: 過濾後的一維陣列。
- */
-function applyBatchFilter(rows, option) {
-  if (option === 'none') return rows;
-  const batches = groupIntoBatches(rows);
-
-  // 管理者專屬模式：檢視當天至少有一次連續檢測少於三次的所有資料
-  // 且不足 2 筆（單筆）的連續批次將標記 _insufficientBatch: true（整列底色標註）
-  if (option === 'admin_under_three') {
-    const batchesByDay = new Map();
-    batches.forEach(batch => {
-      const { logicalDate } = assignLogicalDate(batch[0].date);
-      if (!batchesByDay.has(logicalDate)) {
-        batchesByDay.set(logicalDate, []);
-      }
-      batchesByDay.get(logicalDate).push(batch);
-    });
-
-    const adminResult = [];
-    batchesByDay.forEach(dayBatches => {
-      const hasUnderThree = dayBatches.some(batch => batch.length < 3);
-      if (!hasUnderThree) return;
-
-      dayBatches.forEach(batch => {
-        if (batch.length < 2) {
-          adminResult.push({ ...batch[0], _insufficientBatch: true });
-        } else {
-          adminResult.push(...batch);
-        }
-      });
-    });
-    return adminResult;
-  }
-
-  const result = [];
-  batches.forEach(batch => {
-    if (batch.length <= 2) {
-      // 批次筆數不超過 2 全數保留；在「取前兩筆 / 取後兩筆」模式下不足 2 筆（僅 1 筆）則整列標記底色
-      if (batch.length < 2 && (option === 'first_two' || option === 'last_two')) {
-        result.push({ ...batch[0], _insufficientBatch: true });
-      } else {
-        result.push(...batch);
-      }
-      return;
-    }
-
-    let picked;
-    switch (option) {
-      case 'first_two':
-        // 時間最早的 2 筆（batch 已由舊到新排序）
-        picked = batch.slice(0, 2);
-        break;
-      case 'last_two':
-        // 時間最晚的 2 筆
-        picked = batch.slice(-2);
-        break;
-      case 'highest_two_sys':
-        // 收縮壓最高的 2 筆
-        picked = [...batch].sort((a, b) => (b.sys ?? 0) - (a.sys ?? 0)).slice(0, 2);
-        break;
-      case 'lowest_two_sys':
-        // 收縮壓最低的 2 筆
-        picked = [...batch].sort((a, b) => (a.sys ?? 999) - (b.sys ?? 999)).slice(0, 2);
-        break;
-      default:
-        picked = batch;
-    }
-    result.push(...picked);
-  });
-
-  return result;
-}
+// ========== 圖表資料建構函數（共用 parseLocalDate / fmtISO 與 processHealthRecords） ==========
 
 /**
  * 從分組資料建立圖表用的「每日平均」陣列（舊→新排序）。
@@ -580,22 +358,29 @@ export default function HealthDashboard() {
     })();
   }, [targetUser, isGuest]);
 
-  // ===== 基礎時間區間篩選資料集 =====
-  const rangeFilteredData = useMemo(() => {
-    return filterByRange(allData, activeRange, customStart, customEnd);
-  }, [allData, activeRange, customStart, customEnd]);
+  // ===== 頁面檢視篩選與三層匯總 (先於 allData 分組與歸屬邏輯日，再依區間過濾) =====
+  const pageProcessed = useMemo(() => {
+    return processHealthRecords(allData, batchFilterOption, {
+      range: activeRange,
+      customStart,
+      customEnd,
+      userRole,
+    });
+  }, [allData, batchFilterOption, activeRange, customStart, customEnd, userRole]);
 
-  // ===== 頁面檢視篩選 (時間區間 + 頁面連續資料批次過濾) =====
-  const filteredData = useMemo(() => {
-    const safeOption = (batchFilterOption === 'admin_under_three' && userRole !== 'admins') ? 'none' : batchFilterOption;
-    return applyBatchFilter(rangeFilteredData, safeOption);
-  }, [rangeFilteredData, batchFilterOption, userRole]);
+  const filteredData = pageProcessed.filteredRows;
 
-  // ===== 列印專屬資料來源 (依據列印選項之連續資料篩選計算，影響整份列印文件) =====
-  const printSourceData = useMemo(() => {
-    const safePrintOption = (printBatchFilter === 'admin_under_three' && userRole !== 'admins') ? 'none' : printBatchFilter;
-    return applyBatchFilter(rangeFilteredData, safePrintOption);
-  }, [rangeFilteredData, printBatchFilter, userRole]);
+  // ===== 列印專屬資料來源 (依據列印選項之篩選與三層匯總計算，影響整份列印文件) =====
+  const printProcessed = useMemo(() => {
+    return processHealthRecords(allData, printBatchFilter, {
+      range: activeRange,
+      customStart,
+      customEnd,
+      userRole,
+    });
+  }, [allData, printBatchFilter, activeRange, customStart, customEnd, userRole]);
+
+  const printSourceData = printProcessed.filteredRows;
 
   // ===== 判斷單筆紀錄是否異常 (高標或低標) =====
   const isRowAbnormal = useCallback((row) => {
@@ -610,9 +395,7 @@ export default function HealthDashboard() {
   }, [settings]);
 
   // ===== 分組 (原始無異常篩選，供給圖表使用) =====
-  const rawGrouped = useMemo(() => {
-    return groupByLogicalDate(filteredData);
-  }, [filteredData]);
+  const rawGrouped = pageProcessed.dailyGroups;
 
   // ===== 表格用分組 (套用「僅顯示含異常紀錄之日期」) =====
   const grouped = useMemo(() => {
@@ -1432,10 +1215,16 @@ export default function HealthDashboard() {
 
           {/* ===== 資料表格 ===== */}
           <div className="data-table-wrapper" ref={tableRef} style={abnormalAnalysis ? { display: 'none' } : undefined}>
-            {(batchFilterOption === 'first_two' || batchFilterOption === 'last_two' || (batchFilterOption === 'admin_under_three' && userRole === 'admins')) && !hideRecordDetails && (
-              <div className="insufficient-batch-legend">
-                <span className="insufficient-legend-swatch" />
-                <span>紫底標註列：該次連續量測不足 2 筆（僅單筆量測，未符合兩筆以上基礎）</span>
+            {(pageProcessed.track === 'track2' || pageProcessed.track === 'track3') && !hideRecordDetails && (
+              <div className="continuity-legend-bar">
+                <div className="continuity-legend-item">
+                  <span className="continuity-swatch swatch-unmet-1" />
+                  <span>淡藍底標註：<strong>未滿足連續資料(1)</strong>（該組僅 1 筆量測）</span>
+                </div>
+                <div className="continuity-legend-item">
+                  <span className="continuity-swatch swatch-unmet-2" />
+                  <span>淡紫底標註：<strong>未滿足連續資料(2)</strong>（該組僅 2 筆量測，未滿 3 次）</span>
+                </div>
               </div>
             )}
             {visibleGrouped.map(g => (
@@ -1463,32 +1252,116 @@ export default function HealthDashboard() {
                   </div>
                 </div>
 
-                {/* 明細列 */}
-                {!hideRecordDetails && g.allRows.map((row, idx) => (
-                  <div
-                    key={`${row.date}-${idx}`}
-                    className={`record-row period-${row.period}${row._insufficientBatch ? ' insufficient-batch' : ''}`}
-                    title={row._insufficientBatch ? '此筆為單筆量測，未符合連續兩筆以上基礎' : undefined}
-                  >
-                    <span className="record-period-icon">{periodIcon(row.period)}</span>
-                    <span className="record-time">{fmtTime(row.date)}</span>
+                {/* 明細列：軌道 2 依早／午／晚與各組摘要動態呈現；軌道 1 與軌道 3 呈現全部明細 */}
+                {!hideRecordDetails && g.track === 'track2' && g.periodGroups ? (
+                  ['morning', 'afternoon', 'evening'].map(pKey => {
+                    const groupsInPeriod = g.periodGroups[pKey] || [];
+                    if (groupsInPeriod.length === 0) return null;
+                    const pMeta = PERIOD_META[pKey];
+                    return groupsInPeriod.map(pg => (
+                      <div key={pg.id} className="period-batch-block">
+                        <div className={`period-group-header status-${pg.continuityStatus}`}>
+                          <div className="period-group-title">
+                            <span>{pMeta.icon} {pMeta.label} 第{pg.order}組</span>
+                            {pg.continuityStatus === 'met' ? (
+                              <span className="group-rule-chip met">
+                                原 {pg.rawCount} 筆 → {FILTER_MODE_LABELS[g.filterMode] || ''}
+                              </span>
+                            ) : (
+                              <span className={`group-rule-chip ${pg.continuityStatus === 'unmet_1' ? 'unmet-1' : 'unmet-2'}`}>
+                                {pg.continuityStatus === 'unmet_1' ? '未滿足連續資料(1)' : '未滿足連續資料(2)'}
+                              </span>
+                            )}
+                            {pg.reassignedFromPeriod && (
+                              <span className="group-reassigned-chip" title="與前一時段間隔 ≤ 30 分鐘，已併入前一時段">
+                                跨時段併入
+                              </span>
+                            )}
+                          </div>
+                          <div className="period-group-avg">
+                            <span className="group-avg-label">組均</span>
+                            <span style={valStyle(pg.groupAvg.sys, 'sys')}>{pg.groupAvg.sys}</span>
+                            <span className="avg-sep">/</span>
+                            <span style={valStyle(pg.groupAvg.dia, 'dia')}>{pg.groupAvg.dia}</span>
+                            <span className="group-avg-heart" style={valStyle(pg.groupAvg.pul, 'pul')}>❤️{pg.groupAvg.pul}</span>
+                          </div>
+                        </div>
 
-                    <span className="metric-label">高壓</span>
-                    <span className="record-val" style={valStyle(row.sys, 'sys')}>{row.sys}</span>
-                    <span className="record-sep">/</span>
-                    <span className="metric-label">低壓</span>
-                    <span className="record-val" style={valStyle(row.dia, 'dia')}>{row.dia}</span>
+                        {pg.rows.map((row, rIdx) => {
+                          const unmetClass =
+                            row._continuityStatus === 'unmet_1'
+                              ? ' continuity-unmet-1'
+                              : row._continuityStatus === 'unmet_2'
+                                ? ' continuity-unmet-2'
+                                : '';
+                          return (
+                            <div
+                              key={`${row.date}-${rIdx}`}
+                              className={`record-row period-${row.period}${unmetClass}`}
+                            >
+                              <span className="record-period-icon">{periodIcon(row.period)}</span>
+                              <span className="record-time">{fmtTime(row.date)}</span>
 
-                    <span className="record-heart" style={valStyle(row.pul, 'pul')}>
-                      <span className="metric-label" style={{ marginRight: '4px' }}>心率</span>
-                      ❤️ {row.pul}
-                    </span>
+                              <span className="metric-label">高壓</span>
+                              <span className="record-val" style={valStyle(row.sys, 'sys')}>{row.sys}</span>
+                              <span className="record-sep">/</span>
+                              <span className="metric-label">低壓</span>
+                              <span className="record-val" style={valStyle(row.dia, 'dia')}>{row.dia}</span>
 
-                    {row._insufficientBatch && (
-                      <span className="insufficient-batch-badge">不足2筆</span>
-                    )}
-                  </div>
-                ))}
+                              <span className="record-heart" style={valStyle(row.pul, 'pul')}>
+                                <span className="metric-label" style={{ marginRight: '4px' }}>心率</span>
+                                ❤️ {row.pul}
+                              </span>
+
+                              {row._continuityStatus === 'unmet_1' && (
+                                <span className="continuity-badge badge-unmet-1">未滿足連續資料(1)</span>
+                              )}
+                              {row._continuityStatus === 'unmet_2' && (
+                                <span className="continuity-badge badge-unmet-2">未滿足連續資料(2)</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ));
+                  })
+                ) : (
+                  !hideRecordDetails && g.allRows.map((row, idx) => {
+                    const unmetClass =
+                      row._continuityStatus === 'unmet_1'
+                        ? ' continuity-unmet-1'
+                        : row._continuityStatus === 'unmet_2'
+                          ? ' continuity-unmet-2'
+                          : '';
+                    return (
+                      <div
+                        key={`${row.date}-${idx}`}
+                        className={`record-row period-${row.period}${unmetClass}`}
+                      >
+                        <span className="record-period-icon">{periodIcon(row.period)}</span>
+                        <span className="record-time">{fmtTime(row.date)}</span>
+
+                        <span className="metric-label">高壓</span>
+                        <span className="record-val" style={valStyle(row.sys, 'sys')}>{row.sys}</span>
+                        <span className="record-sep">/</span>
+                        <span className="metric-label">低壓</span>
+                        <span className="record-val" style={valStyle(row.dia, 'dia')}>{row.dia}</span>
+
+                        <span className="record-heart" style={valStyle(row.pul, 'pul')}>
+                          <span className="metric-label" style={{ marginRight: '4px' }}>心率</span>
+                          ❤️ {row.pul}
+                        </span>
+
+                        {row._continuityStatus === 'unmet_1' && (
+                          <span className="continuity-badge badge-unmet-1">未滿足連續資料(1)</span>
+                        )}
+                        {row._continuityStatus === 'unmet_2' && (
+                          <span className="continuity-badge badge-unmet-2">未滿足連續資料(2)</span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
             ))}
           </div>
@@ -1732,7 +1605,9 @@ export default function HealthDashboard() {
                     hideRecordDetails: printOnlyDailyAvg,
                     showDailyAvg: !printHideDailyAvg,
                     visibleColumns: printVisibleColumns,
-                    targetUserName: targetUser || username
+                    targetUserName: targetUser || username,
+                    dailyGroups: printProcessed.dailyGroups,
+                    batchFilterOption: printBatchFilter,
                   });
                   setShowPrintModal(false);
                 }}
@@ -1754,7 +1629,9 @@ export default function HealthDashboard() {
                     hideRecordDetails: printOnlyDailyAvg,
                     showDailyAvg: !printHideDailyAvg,
                     visibleColumns: printVisibleColumns,
-                    targetUserName: targetUser || username
+                    targetUserName: targetUser || username,
+                    dailyGroups: printProcessed.dailyGroups,
+                    batchFilterOption: printBatchFilter,
                   });
                   setShowPrintModal(false);
                 }}
